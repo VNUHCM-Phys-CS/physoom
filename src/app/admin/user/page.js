@@ -258,14 +258,16 @@ function FixEmailModal({ isOpen, onClose, user, onDone }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const [mergePrompt, setMergePrompt] = useState(null); // {message} khi email mới đã tồn tại
 
   // Reset each time it opens for a (possibly) different user.
   const openedFor = user?._id;
   useEffect(() => {
-    if (isOpen) { setNewEmail(user?.email || ""); setError(""); setResult(null); }
+    if (isOpen) { setNewEmail(user?.email || ""); setError(""); setResult(null); setMergePrompt(null); }
   }, [isOpen, openedFor]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const submit = async () => {
+  // merge=true → đồng ý GỘP vào tài khoản đã tồn tại rồi XOÁ tài khoản cũ.
+  const submit = async (merge = false) => {
     const nv = newEmail.trim();
     if (!nv || nv.toLowerCase() === String(user?.email || "").toLowerCase()) {
       setError("Nhập một email mới, khác email hiện tại.");
@@ -277,11 +279,17 @@ function FixEmailModal({ isOpen, onClose, user, onDone }) {
       const res = await fetch("/api/admin/user/rename-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ oldEmail: user.email, newEmail: nv }),
+        body: JSON.stringify({ oldEmail: user.email, newEmail: nv, merge }),
       });
       const d = await res.json().catch(() => ({}));
+      // Email mới đã thuộc user khác → cần GỘP: hỏi xác nhận thay vì báo lỗi.
+      if (res.status === 409 && d.needsMerge && !merge) {
+        setMergePrompt({ message: d.message || `Tài khoản ${nv} đã tồn tại — gộp dữ liệu rồi xoá ${user.email}?` });
+        return;
+      }
       if (!res.ok) { setError(d.error || "Đổi email thất bại."); return; }
-      setResult(d.changed || {});
+      setResult({ ...(d.changed || {}), merged: !!d.merged, deletedOldUser: d.deletedOldUser });
+      setMergePrompt(null);
       onDone?.();
     } catch {
       setError("Lỗi mạng.");
@@ -300,15 +308,32 @@ function FixEmailModal({ isOpen, onClose, user, onDone }) {
         <ModalBody>
           {result ? (
             <div className="text-sm flex flex-col gap-2">
-              <p className="text-success-600 font-medium">✓ Đã đổi email sang <b>{newEmail.trim()}</b></p>
+              {result.merged ? (
+                <p className="text-success-600 font-medium">
+                  ✓ Đã gộp dữ liệu sang <b>{newEmail.trim()}</b> và xoá tài khoản cũ <b>{user?.email}</b>
+                </p>
+              ) : (
+                <p className="text-success-600 font-medium">✓ Đã đổi email sang <b>{newEmail.trim()}</b></p>
+              )}
               <div className="flex flex-wrap gap-1.5">
-                <Chip size="sm" variant="flat">User: {result.user}</Chip>
+                {!result.merged && <Chip size="sm" variant="flat">User: {result.user}</Chip>}
                 <Chip size="sm" variant="flat">Môn: {result.courses}</Chip>
                 <Chip size="sm" variant="flat">Lịch (GV): {result.events}</Chip>
                 <Chip size="sm" variant="flat">Host: {result.hosts}</Chip>
                 <Chip size="sm" variant="flat">Khách mời: {result.attendees}</Chip>
                 <Chip size="sm" variant="flat">Alias: {result.aliases}</Chip>
+                {result.merged && <Chip size="sm" color="danger" variant="flat">Đã xoá user cũ: {result.deletedOldUser}</Chip>}
               </div>
+            </div>
+          ) : mergePrompt ? (
+            <div className="flex flex-col gap-3 text-sm">
+              <div className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2.5 text-warning-700 leading-relaxed">
+                {mergePrompt.message}
+              </div>
+              <p className="text-xs text-danger-600">
+                Thao tác GỘP không hoàn tác được: mọi tham chiếu của <b>{user?.email}</b> (môn, lịch, alias)
+                sẽ chuyển sang <b>{newEmail.trim()}</b>, rồi tài khoản <b>{user?.email}</b> bị xoá.
+              </p>
             </div>
           ) : (
             <div className="flex flex-col gap-2">
@@ -325,7 +350,8 @@ function FixEmailModal({ isOpen, onClose, user, onDone }) {
                 onKeyDown={(e) => e.key === "Enter" && submit()}
               />
               <p className="text-xs text-default-500">
-                Cập nhật đồng loạt ở User, Môn, Lịch (GV/host/khách mời), Alias. Không gộp được vào email đã thuộc user khác.
+                Cập nhật đồng loạt ở User, Môn, Lịch (GV/host/khách mời), Alias. Nếu email mới đã thuộc user khác,
+                sẽ hỏi xác nhận GỘP (dời dữ liệu rồi xoá tài khoản cũ).
               </p>
             </div>
           )}
@@ -333,10 +359,15 @@ function FixEmailModal({ isOpen, onClose, user, onDone }) {
         <ModalFooter>
           {result ? (
             <Button color="primary" onPress={onClose}>Xong</Button>
+          ) : mergePrompt ? (
+            <>
+              <Button variant="flat" onPress={() => setMergePrompt(null)}>Quay lại</Button>
+              <Button color="danger" isLoading={loading} onPress={() => submit(true)}>Gộp &amp; xoá tài khoản cũ</Button>
+            </>
           ) : (
             <>
               <Button variant="flat" onPress={onClose}>Huỷ</Button>
-              <Button color="primary" isLoading={loading} onPress={submit}>Đổi email</Button>
+              <Button color="primary" isLoading={loading} onPress={() => submit()}>Đổi email</Button>
             </>
           )}
         </ModalFooter>

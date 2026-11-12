@@ -21,7 +21,7 @@ export const POST = async (request) => {
   }
   await connectToDb();
 
-  let { oldEmail, newEmail } = await request.json().catch(() => ({}));
+  let { oldEmail, newEmail, merge } = await request.json().catch(() => ({}));
   oldEmail = String(oldEmail || "").trim().toLowerCase();
   newEmail = String(newEmail || "").trim().toLowerCase();
   if (!oldEmail || !newEmail || oldEmail === newEmail) {
@@ -30,15 +30,55 @@ export const POST = async (request) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
     return NextResponse.json({ error: "Email mới sai định dạng." }, { status: 400 });
   }
-  // Don't merge into a different existing account.
-  const clash = await User.findOne({ email: newEmail }).lean();
-  if (clash) {
-    return NextResponse.json({ error: `Email ${newEmail} đã thuộc một user khác.` }, { status: 409 });
-  }
 
   const rx = { $regex: `^${esc(oldEmail)}$`, $options: "i" };
   const af = { arrayFilters: [{ e: { $regex: `^${esc(oldEmail)}$`, $options: "i" } }] };
 
+  // Chuyển MỌI tham chiếu từ email cũ sang email mới trong các mảng, theo kiểu
+  // dedupe-an-toàn (addToSet email mới RỒI pull email cũ) → không tạo trùng kể cả
+  // khi một bản ghi đã có sẵn email mới (ca gộp). Dùng cho cả đổi-tên lẫn gộp.
+  const moveArray = async (Model, field) => {
+    const r = await Model.updateMany({ [field]: rx }, { $addToSet: { [field]: newEmail } });
+    await Model.updateMany({ [field]: rx }, { $pull: { [field]: rx } });
+    return r.modifiedCount || 0;
+  };
+
+  // lednam đã là một user khác → đây là GỘP (không hoàn tác). Chỉ chạy khi FE xác
+  // nhận merge:true; nếu không, trả 409 kèm cờ needsMerge để FE hỏi.
+  const clash = await User.findOne({ email: newEmail }).lean();
+  if (clash) {
+    if (!merge) {
+      return NextResponse.json(
+        {
+          error: `Email ${newEmail} đã thuộc một user khác.`,
+          needsMerge: true,
+          message: `Tài khoản ${newEmail} đã tồn tại. Gộp toàn bộ dữ liệu của ${oldEmail} sang ${newEmail} rồi XOÁ ${oldEmail}? (không hoàn tác)`,
+        },
+        { status: 409 }
+      );
+    }
+    // MERGE: dời tham chiếu sang user đã có, rồi xoá user cũ.
+    const courses = await moveArray(Course, "teacher_email");
+    const events = await moveArray(CalendarEvent, "teacher_email");
+    const hosts = await moveArray(CalendarEvent, "host");
+    const attendees = await moveArray(CalendarEvent, "attendees");
+    const al = await TeacherAlias.updateMany({ email: rx }, { $set: { email: newEmail } });
+    const del = await User.deleteOne({ email: rx });
+    return NextResponse.json({
+      success: true,
+      merged: true,
+      deletedOldUser: del.deletedCount || 0,
+      changed: {
+        courses,
+        events,
+        hosts,
+        attendees,
+        aliases: al.modifiedCount || 0,
+      },
+    });
+  }
+
+  // ĐỔI TÊN thuần (lednam chưa tồn tại) — giữ nguyên cơ chế cũ (thay tại chỗ).
   const u = await User.updateOne({ email: rx }, { $set: { email: newEmail } });
   const c = await Course.updateMany({ teacher_email: rx }, { $set: { "teacher_email.$[e]": newEmail } }, af);
   const ev = await CalendarEvent.updateMany({ teacher_email: rx }, { $set: { "teacher_email.$[e]": newEmail } }, af);
@@ -48,6 +88,7 @@ export const POST = async (request) => {
 
   return NextResponse.json({
     success: true,
+    merged: false,
     changed: {
       user: u.modifiedCount || 0,
       courses: c.modifiedCount || 0,
