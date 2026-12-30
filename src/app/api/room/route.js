@@ -6,13 +6,15 @@ import Room from "@/models/room";
 import { getToken } from "next-auth/jwt";
 import { auth } from "@/lib/auth";
 import CalendarEvent from "@/models/calendarEvent";
+import { FilterError, parseRoomFilter, publicRoom } from "@/lib/scheduleAccess";
 
 export const GET = async (request) => {
   try {
+    const session = await auth();
     await connectToDb();
     const rooms = await Room.find();
     revalidateTag("room");
-    return NextResponse.json(rooms);
+    return NextResponse.json(session?.user ? rooms : rooms.map(publicRoom));
   } catch (err) {
     console.log(err);
     // revalidateTag("room");
@@ -24,13 +26,16 @@ export const GET = async (request) => {
 
 export const POST = async (request) => {
   try {
+    const { filter } = await request.json();
+    const query = parseRoomFilter(filter);
+    const session = await auth();
     await connectToDb();
-    let { filter } = await request.json();
-    const room = await Room.find(filter ?? {});
+    const room = await Room.find(query);
     revalidateTag("room");
-    return NextResponse.json(room);
+    return NextResponse.json(session?.user ? room : room.map(publicRoom));
   } catch (err) {
-    console.log(err);
+    if (err instanceof FilterError) console.warn("room: bộ lọc lạ:", err.message);
+    else console.log(err);
     revalidateTag("room");
     return NextResponse.json([], {
       status: 400,

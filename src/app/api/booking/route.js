@@ -5,8 +5,8 @@ import { revalidateTag } from "next/cache";
 import CalendarEvent from "@/models/calendarEvent";
 import Course from "@/models/course";
 import Room from "@/models/room"; // register Room schema for .populate("room")
-import mongoose from "mongoose";
 import { auth } from "@/lib/auth";
+import { FilterError, parseBookingFilter } from "@/lib/scheduleAccess";
 import ClassGroupOverride from "@/models/classGroupOverride";
 import { classGroupQuery } from "@/lib/classGroup";
 
@@ -37,9 +37,12 @@ function toBookingShape(ceDoc) {
 }
 
 /**
- * GET /api/booking — returns all bookings as deduplicated series
+ * GET /api/booking — returns all bookings as deduplicated series (login required)
  */
 export const GET = async (request) => {
+  const session = await auth();
+  if (!session?.user) return NextResponse.json([], { status: 401 });
+
   try {
     await connectToDb();
 
@@ -71,57 +74,32 @@ export const GET = async (request) => {
 
 /**
  * POST /api/booking — filtered query, returns deduplicated series
- * Accepts { filter, isApproximate }
+ * Login required. Accepts { filter, isApproximate }
  * Supported filter keys: course, teacher_email, room, "course.class_id"
  */
 export const POST = async (request) => {
+  const session = await auth();
+  if (!session?.user) return NextResponse.json([], { status: 401 });
+
   try {
+    const { filter, isApproximate } = await request.json();
+    const { match, classIds } = parseBookingFilter(filter);
     await connectToDb();
-    let { filter, isApproximate } = await request.json();
 
     // Build CalendarEvent match: Include classes, exams, holidays, and other schedule items
-    const ceFilter = { 
-      type: { $in: ['class', 'exam', 'personal', 'custom', 'other', 'holiday'] }, 
-      isCancelled: { $ne: true } 
+    const ceFilter = {
+      type: { $in: ['class', 'exam', 'personal', 'custom', 'other', 'holiday'] },
+      isCancelled: { $ne: true },
+      ...match,
     };
 
-    // Map Booking filter keys → CalendarEvent equivalents
-    if (filter) {
-      if (filter.course) {
-        ceFilter.course = typeof filter.course === 'string'
-          ? new mongoose.Types.ObjectId(filter.course)
-          : filter.course;
-      }
-      if (filter.room) {
-        ceFilter.room = typeof filter.room === 'string'
-          ? new mongoose.Types.ObjectId(filter.room)
-          : filter.room;
-      }
-      if (filter.teacher_email) {
-        ceFilter.teacher_email = filter.teacher_email;
-      }
-      if (filter.status) {
-        ceFilter.status = filter.status;
-      }
-      // Date-window scoping: keep only series that have an actual occurrence
-      // overlapping [dateFrom, dateTo]. Applied at the occurrence level BEFORE
-      // the per-series $group, so a class scheduled in another week/term (no
-      // session in this window) is excluded and won't falsely block the grid.
-      if (filter.dateFrom && filter.dateTo) {
-        ceFilter.start = { $lt: new Date(filter.dateTo) };
-        ceFilter.end = { $gt: new Date(filter.dateFrom) };
-      }
-      // class_id filter — resolve via Course lookup then filter by course ObjectId
-      if (filter['course.class_id']) {
-        let class_id = filter['course.class_id'];
-        if (!Array.isArray(class_id)) class_id = [class_id];
-
-        // Same grouping rule as calendar-events/fetch, honouring overrides.
-        const overrides = await ClassGroupOverride.find({}, "classId group").lean();
-        const query = classGroupQuery({ classIds: class_id, isApproximate, overrides });
-        const courses = await Course.find(query, ['_id']).lean();
-        ceFilter.course = { $in: courses.map(c => c._id) };
-      }
+    // class_id filter — resolve via Course lookup then filter by course ObjectId.
+    // Same grouping rule as calendar-events/fetch, honouring overrides.
+    if (classIds) {
+      const overrides = await ClassGroupOverride.find({}, "classId group").lean();
+      const query = classGroupQuery({ classIds, isApproximate, overrides });
+      const courses = await Course.find(query, ['_id']).lean();
+      ceFilter.course = { $in: courses.map(c => c._id) };
     }
 
     // Aggregate: one representative doc per series_id
@@ -141,7 +119,8 @@ export const POST = async (request) => {
     revalidateTag("booking");
     return NextResponse.json(series.map(toBookingShape));
   } catch (err) {
-    console.error(err);
+    if (err instanceof FilterError) console.warn("booking: bộ lọc lạ:", err.message);
+    else console.error(err);
     return NextResponse.json([], { status: 400 });
   }
 };

@@ -342,7 +342,7 @@ function FixEmailModal({ isOpen, onClose, user, onDone }) {
                 autoFocus
                 size="sm"
                 label="Email mới"
-                placeholder="bdthanh@hcmus.edu.vn"
+                placeholder="nguyenvana@hcmus.edu.vn"
                 value={newEmail}
                 onValueChange={setNewEmail}
                 isInvalid={!!error}

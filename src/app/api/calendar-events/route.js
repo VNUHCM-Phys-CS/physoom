@@ -5,12 +5,20 @@ import CalendarEvent from "@/models/calendarEvent";
 import Course from "@/models/course";
 import "@/models/room";   // ensure Room schema is registered for populate
 import { auth } from "@/lib/auth";
+import { publicEvent } from "@/lib/scheduleAccess";
+
+// Người chưa đăng nhập chỉ cần học kỳ và ngày nghỉ (nền của lịch chia sẻ).
+const PUBLIC_TYPES = ["term", "holiday"];
 
 export const GET = async (request) => {
   try {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type');
     const rooms = searchParams.get('rooms'); // comma-separated room IDs
+    const session = await auth();
+    if (!session?.user && !(type && type.split(',').every((t) => PUBLIC_TYPES.includes(t)))) {
+        return NextResponse.json([], { status: 401 });
+    }
     let filter = {};
     if (type) {
         if (type.includes(',')) filter.type = { $in: type.split(',') };
@@ -25,7 +33,7 @@ export const GET = async (request) => {
         .populate("course")
         .populate("room")
         .sort({ start: 1 });
-    return NextResponse.json(events);
+    return NextResponse.json(session?.user ? events : events.map(publicEvent));
   } catch (err) {
     console.log(err);
     return NextResponse.json([], { status: 400 });

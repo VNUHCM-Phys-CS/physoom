@@ -7,6 +7,7 @@ import { getToken } from "next-auth/jwt";
 import { auth } from "@/lib/auth";
 import { courseScopeFilter, canManageClasses } from "@/lib/scope";
 import CalendarEvent from "@/models/calendarEvent";
+import { FilterError, parseCourseFilter } from "@/lib/scheduleAccess";
 
 export const GET = async (request) => {
   try {
@@ -26,14 +27,19 @@ export const GET = async (request) => {
 };
 
 export const POST = async (request) => {
+  const session = await auth();
+  if (!session?.user) return NextResponse.json([], { status: 401 });
+
   try {
+    const { filter } = await request.json();
+    const query = parseCourseFilter(filter);
     await connectToDb();
-    let { filter } = await request.json();
-    const course = await Course.find(filter ?? {});
+    const course = await Course.find(query);
     revalidateTag("course");
     return NextResponse.json(course);
   } catch (err) {
-    console.log(err);
+    if (err instanceof FilterError) console.warn("course: bộ lọc lạ:", err.message);
+    else console.log(err);
     return NextResponse.json([], {
       status: 400,
     });

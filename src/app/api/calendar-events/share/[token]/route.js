@@ -6,6 +6,7 @@ import ViewShare from "@/models/viewShare";
 import Course from "@/models/course"; // used for class-based shares
 import "@/models/room";
 import { auth } from "@/lib/auth";
+import { publicCourse, publicSlot } from "@/lib/scheduleAccess";
 
 export const GET = async (request, { params }) => {
   try {
@@ -48,7 +49,9 @@ export const GET = async (request, { params }) => {
     .populate('room')
     .lean();
 
-    // Mask restricted information
+    // Mask restricted information. Dựng lại từng lịch từ các trường được phép thay
+    // vì xoá bớt: người dự, chủ trì, ghi chú và email nằm trong môn học trước đây
+    // vẫn lọt ra dù link đã tắt "hiện giảng viên".
     const maskedEvents = events.map(e => {
         const titleParts = [];
         // "Show Course Names" (displayEventDetail) reveals the name — either the
@@ -65,16 +68,16 @@ export const GET = async (request, { params }) => {
 
         if (share.settings.displayTeacherInfo && e.teacher_email && e.teacher_email.length > 0) {
             titleParts.push(`- ${e.teacher_email.join(', ')}`);
-        } else {
-            e.teacher_email = undefined; // Strip it
         }
 
-        if (!share.settings.displayEventDetail) {
-            e.course = undefined;
-        }
-        e.title = titleParts.join(' ');
-
-        return e;
+        return {
+            ...publicSlot(e),
+            title: titleParts.join(' '),
+            teacher_email: share.settings.displayTeacherInfo ? e.teacher_email : undefined,
+            course: share.settings.displayEventDetail
+                ? publicCourse(e.course, { showClasses: share.settings.displayClassInfo })
+                : undefined,
+        };
     });
 
     return NextResponse.json(maskedEvents);

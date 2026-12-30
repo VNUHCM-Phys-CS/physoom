@@ -8,6 +8,7 @@ import { notify } from "@/lib/notify";
 import { pushEventToGoogle } from "@/lib/googleCalendar";
 import { normalizeDepartment } from "@/lib/departments";
 import moment from "moment";
+import { publicEvent } from "@/lib/scheduleAccess";
 
 // Immediate event sync can hit the Google API for several participants — allow
 // a little more time than the default so the awaited push completes reliably.
@@ -43,6 +44,11 @@ export const GET = async (request) => {
 
     if (!roomId) return NextResponse.json([], { status: 400 });
 
+    // Chưa đăng nhập: chỉ phòng đang mở cho đặt, và chỉ thấy giờ bận.
+    if (!session?.user && !(await Room.exists({ _id: roomId, isBookable: true }))) {
+      return NextResponse.json([], { status: 401 });
+    }
+
     const events = await CalendarEvent.find({
       room: roomId,
       type: { $ne: "class" },
@@ -50,7 +56,7 @@ export const GET = async (request) => {
       .populate("room")
       .sort({ start: 1 });
 
-    return NextResponse.json(events);
+    return NextResponse.json(session?.user ? events : events.map(publicEvent));
   } catch (err) {
     console.log(err);
     return NextResponse.json([], { status: 400 });
